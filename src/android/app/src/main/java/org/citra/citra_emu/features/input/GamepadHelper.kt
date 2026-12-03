@@ -392,6 +392,15 @@ object GamepadHelper {
         R.string.button_combo
     )
 
+    val chatKeys = listOf(
+        InputMappingSetting.CHAT_OPEN,
+        InputMappingSetting.CHAT_CLOSE
+    )
+    val chatTitles = listOf(
+        R.string.controller_chat_open,
+        R.string.controller_chat_close
+    )
+
     // These keys are no longer used in active code with new installs. Preserved here solely
     // to do the migration function below. Once the migration is deprecated, these can be deleted.
     private val new_to_old_keycode_pairs = mapOf(

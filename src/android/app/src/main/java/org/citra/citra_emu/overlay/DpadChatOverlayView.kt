@@ -307,7 +307,7 @@ class DpadChatOverlayView(context: Context) : FrameLayout(context) {
                     minHeight = 0
                     minimumHeight = 0
                     isFocusable = true
-                isFocusableInTouchMode = true
+                    isFocusableInTouchMode = true
                     id = View.generateViewId()
                     background = createKeyFocusDrawable("#2C2C2C", "#FFFFFF")
                     setTextColor(createKeyTextColors())
@@ -366,7 +366,7 @@ class DpadChatOverlayView(context: Context) : FrameLayout(context) {
     }
 
     private fun updateInputPreview() {
-        val display = if (currentBuffer.isEmpty()) "Type with D-pad (X=Del, Y=Space, B=Close)..." else "${currentBuffer}_"
+        val display = if (currentBuffer.isEmpty()) "Use the D-pad to navigate and A to select..." else "${currentBuffer}_"
         inputPreviewText.text = display
     }
 
@@ -392,9 +392,7 @@ class DpadChatOverlayView(context: Context) : FrameLayout(context) {
         if (!isDrawerOpen) return false
         if (event.action == KeyEvent.ACTION_UP) {
             when (event.keyCode) {
-                KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BACK -> { closeDrawer(); return true }
-                KeyEvent.KEYCODE_BUTTON_X -> { onVirtualKeyPressed("DEL"); return true }
-                KeyEvent.KEYCODE_BUTTON_Y -> { onVirtualKeyPressed("SPACE"); return true }
+                KeyEvent.KEYCODE_BACK -> { closeDrawer(); return true }
                 KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER -> {
                     findFocus()?.performClick()
                     return true

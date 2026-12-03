@@ -191,6 +191,14 @@ enum class InputMappingSetting(
         key = SettingKeys.hotkey_combo_button(),
         CitraSettings.SECTION_CONTROLS,
         outKey = Hotkey.COMBO_BUTTON.button
+    ),
+    CHAT_OPEN(
+        SettingKeys.chat_open(),
+        CitraSettings.SECTION_CONTROLS
+    ),
+    CHAT_CLOSE(
+        SettingKeys.chat_close(),
+        CitraSettings.SECTION_CONTROLS
     );
 
     /** Parse a configuration string into an input binding */

@@ -317,6 +317,8 @@ if (ANDROID)
         "hotkey_quickload"
         "hotkey_enable"
         "hotkey_combo_button"
+        "chat_open"
+        "chat_close"
     )
         string(REPLACE "_" "_1" KEY_JNI_ESCAPED ${KEY})
         set(SETTING_KEY_LIST "${SETTING_KEY_LIST}\n\"${KEY}\",")

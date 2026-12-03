@@ -12,6 +12,9 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.hardware.input.InputManager
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -38,10 +41,12 @@ import org.citra.citra_emu.display.ScreenAdjustmentUtil
 import org.citra.citra_emu.display.SecondaryDisplay
 import org.citra.citra_emu.features.input.GamepadEventHandler
 import org.citra.citra_emu.features.input.GamepadHelper
+import org.citra.citra_emu.features.input.Input
 import org.citra.citra_emu.features.settings.model.BooleanSetting
 import org.citra.citra_emu.features.settings.model.CitraSettings
 import org.citra.citra_emu.features.settings.model.GraphicsAPI
 import org.citra.citra_emu.features.settings.model.IntSetting
+import org.citra.citra_emu.features.settings.model.InputMappingSetting
 import org.citra.citra_emu.features.settings.model.TextureFilter
 import org.citra.citra_emu.features.settings.utils.SettingsFile
 import org.citra.citra_emu.fragments.EmulationFragment
@@ -90,6 +95,39 @@ class EmulationActivity : AppCompatActivity() {
     private var isEmulationRunning: Boolean = false
     private var isEmulationReady: Boolean = false
     private var chatOverlayView: DpadChatOverlayView? = null
+    private val chatMappedKeysDown = mutableSetOf<Pair<Int, Int>>()
+
+    private data class ChatAxisState(
+        var openMapping: Input?,
+        var closeMapping: Input?,
+        var openActive: Boolean = false,
+        var closeActive: Boolean = false,
+        var openNeedsNeutral: Boolean = true,
+        var closeNeedsNeutral: Boolean = true,
+        var openConsumed: Boolean = false,
+        var closeConsumed: Boolean = false
+    )
+
+    private val chatAxisStates = mutableMapOf<Int, ChatAxisState>()
+    private var inputDeviceListenerRegistered = false
+    private var chatOverlayListener: ((String, String) -> Unit)? = null
+
+    private val inputDeviceListener = object : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(deviceId: Int) = Unit
+
+        override fun onInputDeviceRemoved(deviceId: Int) {
+            resetChatInputDevice(deviceId)
+        }
+
+        override fun onInputDeviceChanged(deviceId: Int) {
+            resetChatInputDevice(deviceId)
+        }
+    }
+
+    private fun resetChatInputDevice(deviceId: Int) {
+        chatAxisStates.remove(deviceId)
+        chatMappedKeysDown.removeAll { it.first == deviceId }
+    }
 
     private fun ensureUserDirectoryReady(): Boolean {
         if (DirectoryInitialization.areCitraDirectoriesReady()) return true
@@ -150,7 +188,11 @@ class EmulationActivity : AppCompatActivity() {
             android.view.ViewGroup.LayoutParams.MATCH_PARENT,
             android.view.ViewGroup.LayoutParams.MATCH_PARENT
         ))
-        NetPlayManager.overlayChatListener = { sender, msg -> overlay.onChatReceived(sender, msg) }
+        val chatListener: (String, String) -> Unit = { sender, msg ->
+            overlay.onChatReceived(sender, msg)
+        }
+        chatOverlayListener = chatListener
+        NetPlayManager.overlayChatListener = chatListener
 
         val navHostFragment =
             supportFragmentManager.findFragmentById(R.id.fragment_container) as NavHostFragment
@@ -293,6 +335,26 @@ class EmulationActivity : AppCompatActivity() {
             }
         }
         super.onResume()
+        registerChatInputDeviceListener()
+    }
+
+    private fun registerChatInputDeviceListener() {
+        if (inputDeviceListenerRegistered) return
+
+        val inputManager = getSystemService(InputManager::class.java) ?: return
+        inputManager.registerInputDeviceListener(
+            inputDeviceListener,
+            Handler(Looper.getMainLooper())
+        )
+        inputDeviceListenerRegistered = true
+    }
+
+    private fun unregisterChatInputDeviceListener() {
+        if (!inputDeviceListenerRegistered) return
+
+        getSystemService(InputManager::class.java)
+            ?.unregisterInputDeviceListener(inputDeviceListener)
+        inputDeviceListenerRegistered = false
     }
 
     override fun onStop() {
@@ -301,13 +363,27 @@ class EmulationActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
-        gamepadEventHandler.reset()
+        unregisterChatInputDeviceListener()
+        if (::gamepadEventHandler.isInitialized) {
+            gamepadEventHandler.reset()
+        }
+        chatMappedKeysDown.clear()
+        chatAxisStates.clear()
         super.onPause()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
-        enableFullscreenImmersive()
+        if (!hasFocus) {
+            if (::gamepadEventHandler.isInitialized) {
+                gamepadEventHandler.reset()
+            }
+            chatMappedKeysDown.clear()
+            chatAxisStates.clear()
+        }
         super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            enableFullscreenImmersive()
+        }
     }
 
     public override fun onRestart() {
@@ -331,6 +407,17 @@ class EmulationActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        unregisterChatInputDeviceListener()
+        chatAxisStates.clear()
+        chatMappedKeysDown.clear()
+
+        chatOverlayListener?.let { listener ->
+            if (NetPlayManager.overlayChatListener === listener) {
+                NetPlayManager.overlayChatListener = null
+            }
+        }
+        chatOverlayListener = null
+
         EmulationLifecycleUtil.removeHook(onShutdown)
         NativeLibrary.playTimeManagerStop()
         isEmulationRunning = false
@@ -433,6 +520,142 @@ class EmulationActivity : AppCompatActivity() {
         requestedOrientation = CitraSettings.activeSettings.get(IntSetting.ORIENTATION_OPTION)
     }
 
+    private fun handleChatMappingKeyEvent(event: KeyEvent): Boolean {
+        val keyCode = if (event.keyCode == KeyEvent.KEYCODE_UNKNOWN) {
+            event.scanCode
+        } else {
+            event.keyCode
+        }
+        if (keyCode <= 0) return false
+
+        val keyIdentity = event.deviceId to keyCode
+
+        if (event.action == KeyEvent.ACTION_UP &&
+            chatMappedKeysDown.remove(keyIdentity)
+        ) {
+            return true
+        }
+
+        if (event.action != KeyEvent.ACTION_DOWN) return false
+
+        if (event.repeatCount > 0) {
+            return keyIdentity in chatMappedKeysDown
+        }
+
+        val openKey = CitraSettings.activeSettings
+            .get(InputMappingSetting.CHAT_OPEN)?.key
+        val closeKey = CitraSettings.activeSettings
+            .get(InputMappingSetting.CHAT_CLOSE)?.key
+
+        val matchesOpen = openKey != null && openKey == keyCode
+        val matchesClose = closeKey != null && closeKey == keyCode
+
+        // A duplicated assignment is ambiguous, so leave it to normal input.
+        if (matchesOpen == matchesClose) return false
+
+        val overlay = chatOverlayView ?: return false
+
+        // Only claim the button when it can actually change chat state.
+        if (matchesOpen && overlay.isDrawerOpen) return false
+        if (matchesClose && !overlay.isDrawerOpen) return false
+
+        chatMappedKeysDown.add(keyIdentity)
+
+        if (matchesOpen) {
+            overlay.openDrawer()
+        } else {
+            overlay.closeDrawer()
+        }
+        return true
+    }
+
+    private fun handleChatMappingMotionEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            resetChatInputDevice(event.deviceId)
+            return false
+        }
+
+        val device = event.device ?: return false
+        val settings = CitraSettings.activeSettings
+        val openMapping = settings.get(InputMappingSetting.CHAT_OPEN) ?: Input()
+        val closeMapping = settings.get(InputMappingSetting.CHAT_CLOSE) ?: Input()
+
+        val openAxis = openMapping.axis
+        val closeAxis = closeMapping.axis
+        val openDirection = openMapping.direction ?: 0
+        val closeDirection = closeMapping.direction ?: 0
+
+        val openValue = openAxis?.takeIf { axis ->
+            device.motionRanges.any { it.axis == axis }
+        }?.let { axis ->
+            GamepadHelper.scaleAxis(device, axis, event.getAxisValue(axis))
+        }
+
+        val closeValue = closeAxis?.takeIf { axis ->
+            device.motionRanges.any { it.axis == axis }
+        }?.let { axis ->
+            GamepadHelper.scaleAxis(device, axis, event.getAxisValue(axis))
+        }
+
+        val openActiveNow = openValue != null && openDirection != 0 &&
+            openValue * openDirection >= (openMapping.threshold ?: 0.5f)
+        val closeActiveNow = closeValue != null && closeDirection != 0 &&
+            closeValue * closeDirection >= (closeMapping.threshold ?: 0.5f)
+
+        var state = chatAxisStates[event.deviceId]
+        if (state == null ||
+            state.openMapping != openMapping ||
+            state.closeMapping != closeMapping
+        ) {
+            state = ChatAxisState(
+                openMapping = openMapping,
+                closeMapping = closeMapping,
+                openActive = openActiveNow,
+                closeActive = closeActiveNow,
+                openNeedsNeutral = openActiveNow,
+                closeNeedsNeutral = closeActiveNow
+            )
+            chatAxisStates[event.deviceId] = state
+        }
+
+        if (state.openNeedsNeutral && !openActiveNow) {
+            state.openNeedsNeutral = false
+        }
+        if (state.closeNeedsNeutral && !closeActiveNow) {
+            state.closeNeedsNeutral = false
+        }
+
+        // Release the consumed state only after the axis returns to neutral.
+        if (!openActiveNow) state.openConsumed = false
+        if (!closeActiveNow) state.closeConsumed = false
+
+        val openPressed = openActiveNow &&
+            !state.openActive && !state.openNeedsNeutral
+        val closePressed = closeActiveNow &&
+            !state.closeActive && !state.closeNeedsNeutral
+
+        state.openActive = openActiveNow
+        state.closeActive = closeActiveNow
+
+        val duplicateAxisMapping = openAxis != null &&
+            openAxis == closeAxis && openDirection == closeDirection
+
+        if (duplicateAxisMapping) return false
+
+        val overlay = chatOverlayView ?: return false
+
+        if (openPressed && !overlay.isDrawerOpen) {
+            overlay.openDrawer()
+            state.openConsumed = true
+        } else if (closePressed && overlay.isDrawerOpen) {
+            overlay.closeDrawer()
+            state.closeConsumed = true
+        }
+
+        return (openActiveNow && state.openConsumed) ||
+            (closeActiveNow && state.closeConsumed)
+    }
+
     // Gets button presses
     @Suppress("DEPRECATION")
     @SuppressLint("GestureBackNavigation")
@@ -442,14 +665,32 @@ class EmulationActivity : AppCompatActivity() {
             return false
         }
 
-        if (event.keyCode == KeyEvent.KEYCODE_BUTTON_THUMBR && event.action == KeyEvent.ACTION_UP) {
-            chatOverlayView?.let { if (it.isDrawerOpen) it.closeDrawer() else it.openDrawer() }
-            return true
-        }
+        if (handleChatMappingKeyEvent(event)) return true
+
         if (chatOverlayView?.isDrawerOpen == true) {
             if (chatOverlayView?.handleKeyEvent(event) == true) return true
-            return super.dispatchKeyEvent(event)
+
+            // Keep D-pad navigation and chat UI actions in the Android view hierarchy.
+            // Other controller buttons remain available to normal gameplay mappings.
+            val chatUiKey = event.keyCode in setOf(
+                KeyEvent.KEYCODE_BACK,
+                KeyEvent.KEYCODE_BUTTON_A,
+                KeyEvent.KEYCODE_BUTTON_START,
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_DPAD_CENTER
+            )
+            if (chatUiKey) return super.dispatchKeyEvent(event)
+
+            return when (event.action) {
+                KeyEvent.ACTION_DOWN -> gamepadEventHandler.handleKeyPress(event)
+                KeyEvent.ACTION_UP -> gamepadEventHandler.handleKeyRelease(event)
+                else -> super.dispatchKeyEvent(event)
+            }
         }
+
         if (emulationFragment.isDrawerOpen()) {
             return super.dispatchKeyEvent(event)
         }
@@ -494,9 +735,14 @@ class EmulationActivity : AppCompatActivity() {
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
         // TODO: Move this check into native code - prevents crash if input pressed before starting emulation
         if (!NativeLibrary.isRunning() ||
-            (event.source and InputDevice.SOURCE_CLASS_JOYSTICK == 0) ||
-            emulationFragment.isDrawerOpen()
+            (event.source and InputDevice.SOURCE_CLASS_JOYSTICK == 0)
         ) {
+            return super.dispatchGenericMotionEvent(event)
+        }
+
+        if (handleChatMappingMotionEvent(event)) return true
+
+        if (emulationFragment.isDrawerOpen() || chatOverlayView?.isDrawerOpen == true) {
             return super.dispatchGenericMotionEvent(event)
         }
 

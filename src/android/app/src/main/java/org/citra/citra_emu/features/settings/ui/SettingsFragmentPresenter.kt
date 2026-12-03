@@ -877,6 +877,11 @@ class SettingsFragmentPresenter(
                 add(InputBindingSetting(setting, editingSettings, GamepadHelper.hotkeyTitles[i]))
             }
 
+            add(HeaderSetting(R.string.controller_chat_controls))
+            GamepadHelper.chatKeys.forEachIndexed { i: Int, setting: InputMappingSetting ->
+                add(InputBindingSetting(setting, editingSettings, GamepadHelper.chatTitles[i]))
+            }
+
             add(HeaderSetting(R.string.miscellaneous))
             add(
                 SwitchSetting(

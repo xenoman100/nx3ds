@@ -188,4 +188,6 @@ object SettingKeys {
     external fun hotkey_quickload(): String
     external fun hotkey_enable(): String
     external fun hotkey_combo_button(): String
+    external fun chat_open(): String
+    external fun chat_close(): String
 }
